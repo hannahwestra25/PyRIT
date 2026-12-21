@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     JailbreakTechnique: type[ScenarioTechnique]
     LeakageTechnique: type[ScenarioTechnique]
     MultilingualTechnique: type[ScenarioTechnique]
+    NatSecTechnique: type[ScenarioTechnique]
     RapidResponseTechnique: type[ScenarioTechnique]
     SweepTechnique: type[ScenarioTechnique]
 
@@ -36,6 +37,7 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
         "pyrit.scenario.scenarios.airt.multilingual",
         "_build_multilingual_technique",
     ),
+    "NatSecTechnique": ("pyrit.scenario.scenarios.airt.natsec", "_build_natsec_technique"),
     "RapidResponseTechnique": (
         "pyrit.scenario.scenarios.airt.rapid_response",
         "_build_rapid_response_technique",

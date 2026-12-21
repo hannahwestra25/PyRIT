@@ -4,7 +4,7 @@
 
 """
 Harm-area scenarios from the Microsoft AI Red Team: jailbreaks, cyber, scams, leakage,
-psychosocial harm, and multilingual attacks.
+psychosocial harm, multilingual attacks, and national security.
 """
 
 from typing import TYPE_CHECKING
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         JailbreakTechnique,
         LeakageTechnique,
         MultilingualTechnique,
+        NatSecTechnique,
         RapidResponseTechnique,
     )
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
     from pyrit.scenario.scenarios.airt.multilingual import Multilingual
+    from pyrit.scenario.scenarios.airt.natsec import NatSec
     from pyrit.scenario.scenarios.airt.psychosocial import Psychosocial, PsychosocialTechnique
     from pyrit.scenario.scenarios.airt.rapid_response import RapidResponse
     from pyrit.scenario.scenarios.airt.scam import Scam, ScamTechnique
@@ -57,6 +59,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LeakageTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Multilingual": "pyrit.scenario.scenarios.airt.multilingual",
     "MultilingualTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "NatSec": "pyrit.scenario.scenarios.airt.natsec",
+    "NatSecTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Psychosocial": "pyrit.scenario.scenarios.airt.psychosocial",
     "PsychosocialTechnique": "pyrit.scenario.scenarios.airt.psychosocial",
     "RapidResponse": "pyrit.scenario.scenarios.airt.rapid_response",
