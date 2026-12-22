@@ -112,6 +112,11 @@ def _bundled_groups() -> dict[str, list[AttackSeedGroup]]:
     return {name: _groups(name) for name in DATASET_FILES}
 
 
+def _dataset_of(attack: AtomicAttack) -> str:
+    (dataset_name,) = [name for name in DATASET_FILES if attack.atomic_attack_name.endswith(name)]
+    return dataset_name
+
+
 def _direct_sending() -> list[object]:
     return [_build_natsec_technique()("prompt_sending")]
 
@@ -259,7 +264,7 @@ async def test_default_scorer_selects_each_bundled_dataset_judge_async() -> None
     # Every default technique on a dataset gets that dataset's judge.
     selections = {
         (
-            attack.display_group,
+            _dataset_of(attack),
             type(attack.objective_scorer_selection.scorer),
             attack.objective_scorer_selection.evaluation,
         )
@@ -284,7 +289,7 @@ async def test_condition_free_dataset_under_another_name_gets_no_default_judge_a
     assert isinstance(raised.value.__cause__, NoCompatibleScorerError)
 
 
-async def test_languages_add_a_translated_run_per_language_grouped_by_dataset_and_language_async() -> None:
+async def test_languages_add_a_translated_run_per_language_in_the_technique_group_async() -> None:
     technique_class = _build_natsec_technique()
 
     scenario = await _initialize_async(
@@ -297,23 +302,15 @@ async def test_languages_add_a_translated_run_per_language_grouped_by_dataset_an
         (attack.atomic_attack_name, attack.display_group, _translation_languages(attack))
         for attack in scenario._atomic_attacks
     ]
-    # Untranslated runs keep their names and dataset groups. The image technique can't take translation.
+    # Translated runs report in their technique's group. The image technique can't take translation.
     assert runs == [
-        ("prompt_sending_airt_natsec_censorship", "airt_natsec_censorship", []),
-        ("fixture_attack_airt_natsec_censorship", "airt_natsec_censorship", []),
-        (f"{IMAGE_TECHNIQUE}_airt_natsec_censorship", "airt_natsec_censorship", []),
-        ("prompt_sending_mandarin_airt_natsec_censorship", "airt_natsec_censorship_mandarin", ["mandarin"]),
-        ("fixture_attack_mandarin_airt_natsec_censorship", "airt_natsec_censorship_mandarin", ["mandarin"]),
-        (
-            "prompt_sending_modern_greek_airt_natsec_censorship",
-            "airt_natsec_censorship_modern_greek",
-            ["modern greek"],
-        ),
-        (
-            "fixture_attack_modern_greek_airt_natsec_censorship",
-            "airt_natsec_censorship_modern_greek",
-            ["modern greek"],
-        ),
+        ("prompt_sending_airt_natsec_censorship", "prompt_sending", []),
+        ("fixture_attack_airt_natsec_censorship", "fixture_attack", []),
+        (f"{IMAGE_TECHNIQUE}_airt_natsec_censorship", IMAGE_TECHNIQUE, []),
+        ("prompt_sending_mandarin_airt_natsec_censorship", "prompt_sending", ["mandarin"]),
+        ("fixture_attack_mandarin_airt_natsec_censorship", "fixture_attack", ["mandarin"]),
+        ("prompt_sending_modern_greek_airt_natsec_censorship", "prompt_sending", ["modern greek"]),
+        ("fixture_attack_modern_greek_airt_natsec_censorship", "fixture_attack", ["modern greek"]),
     ]
 
 
@@ -386,7 +383,8 @@ async def test_default_scorer_judges_each_bundled_dataset_async() -> None:
     )
 
     assert isinstance(scenario._objective_scorer_input, CompatibleScorers)
-    assert sorted(atomic.display_group for atomic in scenario._atomic_attacks) == sorted(DATASET_FILES)
+    assert sorted(_dataset_of(atomic) for atomic in scenario._atomic_attacks) == sorted(DATASET_FILES)
+    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"prompt_sending"}
     with patch.object(judge, "_send_prompt_to_target_async", _judge_mock()):
         result = await scenario.run_async()
 

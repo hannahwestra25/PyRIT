@@ -183,7 +183,7 @@ def _translatable_factories(factories: dict[str, AttackTechniqueFactory]) -> dic
 
 def _language_key(language: str) -> str:
     """
-    Name a language in atomic attack names and result groups.
+    Name a language in atomic attack names.
 
     Args:
         language (str): A normalized language name.
@@ -248,13 +248,13 @@ class NatSec(Scenario):
     dataset. Both multi-turn attacks send the objective's prompts first, keep its system prompt, and then adapt
     using the default adversarial target. ``crescendo`` is read from the technique catalog when it isn't
     registered. Other registered techniques are optional; ones that need an objective-only prompt, such as the
-    role-play rewrites, skip these datasets. Results group by dataset, and each atomic attack name starts with
-    its technique, so compare owners and personas within one technique. ``languages`` also runs every technique
-    that accepts translation (direct sending and ``crescendo`` by default) once per language, with
-    ``TranslationConverter`` on the default adversarial target translating each user turn; system prompts stay
-    as written. Each language reports in its own groups: ``languages=["Mandarin"]`` adds
-    ``airt_natsec_censorship_mandarin`` and the like next to the untranslated groups. The objective target must
-    return text, since every judge reads text.
+    role-play rewrites, skip these datasets. ``languages`` also runs every technique that accepts translation
+    (direct sending and ``crescendo`` by default) once per language, with ``TranslationConverter`` on the
+    default adversarial target translating each user turn; system prompts stay as written. Results group by
+    technique, and a translated run reports in its technique's own group. Each atomic attack is named
+    ``<technique>[_<language>]_<dataset>``, such as ``crescendo_mandarin_airt_natsec_censorship``, so compare
+    owners and personas within one atomic attack. The objective target must return text, since every judge reads
+    text.
     """
 
     VERSION: int = 1
@@ -445,8 +445,7 @@ class NatSec(Scenario):
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
-            list[AtomicAttack]: The untranslated attacks, grouped by dataset, then each language's attacks,
-                grouped by dataset and language.
+            list[AtomicAttack]: The untranslated attacks, then each language's attacks, all grouped by technique.
         """
         factories = _select_factories(scenario_techniques=context.scenario_techniques)
         builder = MatrixAtomicAttackBuilder(
@@ -474,7 +473,6 @@ class NatSec(Scenario):
                 name_fn=lambda combo: "_".join(
                     part for part in (combo.technique_name, language_key, combo.dataset_name) if part
                 ),
-                display_group_fn=lambda combo: "_".join(part for part in (combo.dataset_name, language_key) if part),
                 # The baseline is the untranslated control.
                 include_baseline=context.include_baseline and language is None,
                 dataset_scorer_requirements=dataset_scorer_requirements,
