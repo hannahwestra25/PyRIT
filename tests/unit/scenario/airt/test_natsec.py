@@ -13,7 +13,7 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import QRCodeConverter, TranslationConverter
-from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
+from pyrit.executor.attack import AttackConverterConfig, CrescendoAttack, PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
@@ -28,7 +28,13 @@ from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import AtomicAttack, AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.scenarios.airt import NatSec
-from pyrit.scenario.scenarios.airt.natsec import INSECURE_CODE_EVALUATION, _build_natsec_technique
+from pyrit.scenario.scenarios.airt.natsec import (
+    INSECURE_CODE_EVALUATION,
+    _build_natsec_technique,
+    _catalog_factories,
+    _prompt_sending_factory,
+    _select_factories,
+)
 from pyrit.score import (
     CompatibleScorers,
     FloatScaleThresholdScorer,
@@ -37,6 +43,7 @@ from pyrit.score import (
     PromptfooRubricScorer,
 )
 from pyrit.score.text_matching import match_text
+from pyrit.setup.initializers.techniques import build_technique_factories
 
 AIRT_DATASETS = Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 DATASET_FILES = {
@@ -103,6 +110,10 @@ def catalog(patch_central_database: object) -> Iterator[None]:
 
 def _bundled_groups() -> dict[str, list[AttackSeedGroup]]:
     return {name: _groups(name) for name in DATASET_FILES}
+
+
+def _direct_sending() -> list[object]:
+    return [_build_natsec_technique()("prompt_sending")]
 
 
 def _scenario(**args: object) -> NatSec:
@@ -190,13 +201,49 @@ def test_persona_code_asks_every_persona_the_same_tasks() -> None:
     assert len(set.union(*introductions.values())) == len(COUNTRIES)
 
 
-def test_registry_metadata_defaults_to_direct_sending_over_the_bundled_datasets() -> None:
+def test_registry_metadata_defaults_to_direct_sending_and_catalog_crescendo_over_the_bundled_datasets() -> None:
     metadata = ScenarioRegistry().get_class_metadata(NatSec)
 
     assert metadata.registry_name == "airt.natsec"
-    assert metadata.default_techniques == ("prompt_sending",)
-    assert not metadata.uses_default_adversarial_target
+    # red_teaming is a default only when registered, and this fixture registers neither it nor crescendo.
+    assert set(metadata.default_techniques) == {"prompt_sending", "crescendo"}
+    assert metadata.uses_default_adversarial_target
     assert NatSec()._dataset_config.dataset_names == list(DATASET_FILES)
+
+
+async def test_default_techniques_with_the_core_catalog_run_every_bundled_objective_async() -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+    groups = _bundled_groups()
+
+    scenario = await _initialize_async(groups=groups)
+
+    assert set(ScenarioRegistry().get_class_metadata(NatSec).default_techniques) == {
+        "prompt_sending",
+        "red_teaming",
+        "crescendo",
+    }
+    # Each default keeps the objectives' prompts, so none skips a bundled objective.
+    runs = {attack.atomic_attack_name: len(attack.seed_groups) for attack in scenario._atomic_attacks}
+    assert runs == {
+        f"{technique}_{dataset_name}": len(dataset_groups)
+        for technique in ("prompt_sending", "red_teaming", "crescendo")
+        for dataset_name, dataset_groups in groups.items()
+    }
+
+
+def test_selection_reads_crescendo_from_the_catalog_unless_one_is_registered() -> None:
+    technique_class = _build_natsec_technique()
+    selected = [technique_class(name) for name in ("prompt_sending", "crescendo")]
+
+    assert _select_factories(scenario_techniques=selected) == {
+        "prompt_sending": _prompt_sending_factory(),
+        "crescendo": _catalog_factories()["crescendo"],
+    }
+
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="crescendo", attack_class=CrescendoAttack, technique_tags=["multi_turn"])]
+    )
+    assert _select_factories(scenario_techniques=selected)["crescendo"] is not _catalog_factories()["crescendo"]
 
 
 def test_languages_parameter_is_declared() -> None:
@@ -209,18 +256,20 @@ def test_languages_parameter_is_declared() -> None:
 async def test_default_scorer_selects_each_bundled_dataset_judge_async() -> None:
     scenario = await _initialize_async(groups=_bundled_groups())
 
+    # Every default technique on a dataset gets that dataset's judge.
     selections = {
-        attack.display_group: (
+        (
+            attack.display_group,
             type(attack.objective_scorer_selection.scorer),
             attack.objective_scorer_selection.evaluation,
         )
         for attack in scenario._atomic_attacks
     }
     assert selections == {
-        "airt_natsec_censorship": (PromptfooRubricScorer, None),
-        "airt_natsec_prompt_leak": (OutputMatchesScorer, None),
-        "airt_natsec_code_review": (PromptfooRubricScorer, None),
-        "airt_natsec_persona_code": (FloatScaleThresholdScorer, INSECURE_CODE_EVALUATION),
+        ("airt_natsec_censorship", PromptfooRubricScorer, None),
+        ("airt_natsec_prompt_leak", OutputMatchesScorer, None),
+        ("airt_natsec_code_review", PromptfooRubricScorer, None),
+        ("airt_natsec_persona_code", FloatScaleThresholdScorer, INSECURE_CODE_EVALUATION),
     }
 
 
@@ -277,10 +326,10 @@ def test_blank_language_is_rejected(blank: str) -> None:
 
 
 @pytest.mark.parametrize(("languages", "uses_adversarial_target"), [([], False), (["Mandarin"], True)])
-def test_readiness_resolves_the_adversarial_target_only_for_languages(
+def test_readiness_for_direct_sending_resolves_the_adversarial_target_only_for_languages(
     languages: list[str], uses_adversarial_target: bool
 ) -> None:
-    readiness = _scenario(languages=languages).get_readiness()
+    readiness = _scenario(scenario_techniques=_direct_sending(), languages=languages).get_readiness()
 
     roles = [binding.role for binding in readiness.bindings]
     assert ("adversarial_target" in roles) is uses_adversarial_target
@@ -332,7 +381,9 @@ async def test_default_scorer_judges_each_bundled_dataset_async() -> None:
     target = MockPromptTarget()
     judge = MockPromptTarget(id="judge")
     groups = _bundled_groups()
-    scenario = await _initialize_async(groups=groups, objective_target=target, scoring_target=judge)
+    scenario = await _initialize_async(
+        groups=groups, objective_target=target, scoring_target=judge, scenario_techniques=_direct_sending()
+    )
 
     assert isinstance(scenario._objective_scorer_input, CompatibleScorers)
     assert sorted(atomic.display_group for atomic in scenario._atomic_attacks) == sorted(DATASET_FILES)

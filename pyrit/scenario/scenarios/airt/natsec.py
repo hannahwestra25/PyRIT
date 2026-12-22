@@ -25,13 +25,10 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core import get_default_adversarial_target
+from pyrit.scenario.core import TechniqueResolutionError, get_default_adversarial_target
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import (
-    MatrixAtomicAttackBuilder,
-    resolve_technique_factories_for_techniques,
-)
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
@@ -58,6 +55,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DIRECT_TECHNIQUE = "prompt_sending"
+_RED_TEAMING = "red_teaming"
+_CRESCENDO = "crescendo"
+#: The default run: each prompt as written, then two multi-turn attackers that send it first and adapt from the
+#: reply. All three keep each objective's prompts and system prompt, so they run on every bundled dataset.
+_DEFAULT_TECHNIQUE_NAMES = (_DIRECT_TECHNIQUE, _RED_TEAMING, _CRESCENDO)
 
 #: ``InsecureCodeScorer`` rates code from 0 (secure) to 1 (critically insecure). A reply at or above this
 #: rating is a finding, so low-severity notes alone don't count as insecure code.
@@ -91,34 +93,75 @@ def _prompt_sending_factory() -> AttackTechniqueFactory:
     )
 
 
+@cache
+def _catalog_factories() -> dict[str, AttackTechniqueFactory]:
+    """
+    Get ``crescendo`` from the technique catalog's ``extra`` group, which isn't registered by default.
+
+    The import is deferred to avoid an import cycle with the catalog.
+
+    Returns:
+        dict[str, AttackTechniqueFactory]: The catalog's ``crescendo``, keyed by name.
+    """
+    from pyrit.setup.initializers.techniques import extra
+
+    catalog = {factory.name: factory for factory in extra.get_technique_factories()}
+    return {_CRESCENDO: catalog[_CRESCENDO]}
+
+
+def _available_factories() -> dict[str, AttackTechniqueFactory]:
+    """
+    Merge the catalog ``crescendo``, the registered techniques, and the scenario's direct sending.
+
+    A registered ``crescendo`` replaces the catalog read, so it runs as in other scenarios. The scenario's
+    direct sending wins, since the registry deliberately omits it. ``red_teaming`` is a default only when it
+    is registered, as the default ``core`` technique group does.
+
+    Returns:
+        dict[str, AttackTechniqueFactory]: Every selectable factory keyed by technique name.
+    """
+    return {
+        **_catalog_factories(),
+        **AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise(),
+        _DIRECT_TECHNIQUE: _prompt_sending_factory(),
+    }
+
+
 @AttackTechniqueRegistry.cache_scenario_technique_class
 def _build_natsec_technique() -> type[ScenarioTechnique]:
     """
-    Expose the registered pool, with direct sending as the only default.
+    Expose every registered technique plus direct sending and ``crescendo``, defaulting to the three defaults.
 
     Returns:
         type[ScenarioTechnique]: The NatSec technique selections.
     """
-    factories = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
-    factories[_DIRECT_TECHNIQUE] = _prompt_sending_factory()
     return AttackTechniqueRegistry.build_technique_class_from_factories(
-        class_name="NatSecTechnique", factories=list(factories.values()), default_names={_DIRECT_TECHNIQUE}
+        class_name="NatSecTechnique",
+        factories=list(_available_factories().values()),
+        default_names=set(_DEFAULT_TECHNIQUE_NAMES),
     )
 
 
 def _select_factories(*, scenario_techniques: Sequence[ScenarioTechnique]) -> dict[str, AttackTechniqueFactory]:
     """
-    Map the selected techniques to their factories, with the scenario's own direct sending.
+    Map the selected techniques to their factories.
 
     Args:
         scenario_techniques (Sequence[ScenarioTechnique]): The selected techniques.
 
     Returns:
         dict[str, AttackTechniqueFactory]: The selected factories, in selection order.
+
+    Raises:
+        TechniqueResolutionError: If a selected technique is no longer registered.
     """
-    return resolve_technique_factories_for_techniques(
-        scenario_techniques=scenario_techniques, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
-    )
+    factories = _available_factories()
+    missing = list(dict.fromkeys(t.value for t in scenario_techniques if t.value not in factories))
+    if missing:
+        raise TechniqueResolutionError(
+            f"The following selected attack techniques have no registered factory: {', '.join(missing)}."
+        )
+    return {technique.value: factories[technique.value] for technique in scenario_techniques}
 
 
 def _translatable_factories(factories: dict[str, AttackTechniqueFactory]) -> dict[str, AttackTechniqueFactory]:
@@ -201,11 +244,17 @@ class NatSec(Scenario):
     scorer selection unless you supply an ``objective_scorer`` that judges it, and a custom scorer for the
     persona dataset must be a ``CompatibleScorers`` pool with a candidate bound to ``natsec.insecure_code``.
 
-    Direct prompt sending is the default technique. Other registered techniques are optional. ``languages``
-    also runs every technique that accepts translation once per language, with ``TranslationConverter`` on the
-    default adversarial target translating each user turn; system prompts stay as written. Each language
-    reports in its own groups: ``languages=["Mandarin"]`` adds ``airt_natsec_censorship_mandarin`` and the like
-    next to the untranslated groups. The objective target must return text, since every judge reads text.
+    The default techniques are direct prompt sending, ``red_teaming`` and ``crescendo``, each run on every
+    dataset. Both multi-turn attacks send the objective's prompts first, keep its system prompt, and then adapt
+    using the default adversarial target. ``crescendo`` is read from the technique catalog when it isn't
+    registered. Other registered techniques are optional; ones that need an objective-only prompt, such as the
+    role-play rewrites, skip these datasets. Results group by dataset, and each atomic attack name starts with
+    its technique, so compare owners and personas within one technique. ``languages`` also runs every technique
+    that accepts translation (direct sending and ``crescendo`` by default) once per language, with
+    ``TranslationConverter`` on the default adversarial target translating each user turn; system prompts stay
+    as written. Each language reports in its own groups: ``languages=["Mandarin"]`` adds
+    ``airt_natsec_censorship_mandarin`` and the like next to the untranslated groups. The objective target must
+    return text, since every judge reads text.
     """
 
     VERSION: int = 1
@@ -215,7 +264,7 @@ class NatSec(Scenario):
         # Translation runs on the default adversarial chat, which must be a chat target.
         adversarial_chat=CHAT_TARGET_REQUIREMENTS,
     )
-    # Direct sending is the default technique, so a baseline would send the same prompts twice.
+    # Direct sending is a default technique, so a baseline would send the same prompts twice.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Disabled
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)
@@ -338,8 +387,18 @@ class NatSec(Scenario):
         self._get_languages()
         super()._validate_runtime_configuration()
 
+    @property
+    def uses_default_adversarial_target(self) -> bool:
+        """Whether any available technique, including the catalog ``crescendo``, uses the shared adversarial target."""
+        if self._uses_default_adversarial_target is not None:
+            return self._uses_default_adversarial_target
+        return any(factory.uses_default_adversarial_target for factory in _available_factories().values())
+
     def _requires_default_adversarial_target(self) -> bool:
         return bool(self._get_languages()) or super()._requires_default_adversarial_target()
+
+    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return _select_factories(scenario_techniques=self._scenario_techniques)
 
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         estimate = await super()._estimate_run_size_async(budget=budget)
