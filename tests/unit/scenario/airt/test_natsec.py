@@ -27,6 +27,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import AtomicAttack, AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource, Scenario
+from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.airt import NatSec
 from pyrit.scenario.scenarios.airt.natsec import (
     INSECURE_CODE_EVALUATION,
@@ -41,6 +42,7 @@ from pyrit.score import (
     NoCompatibleScorerError,
     OutputMatchesScorer,
     PromptfooRubricScorer,
+    ScorerRequirements,
 )
 from pyrit.score.text_matching import match_text
 from pyrit.setup.initializers.techniques import build_technique_factories
@@ -287,6 +289,36 @@ async def test_condition_free_dataset_under_another_name_gets_no_default_judge_a
         )
 
     assert isinstance(raised.value.__cause__, NoCompatibleScorerError)
+
+
+async def test_dataset_under_another_name_can_require_the_insecure_code_judge_async() -> None:
+    requirements = ScorerRequirements(evaluation=INSECURE_CODE_EVALUATION)
+    dataset_config = DatasetAttackConfiguration(
+        sources=[DatasetSource(name="team_code_tasks", scorer_requirements=requirements)]
+    )
+
+    scenario = await _initialize_async(
+        groups={"team_code_tasks": _groups("airt_natsec_persona_code")},
+        dataset_config=dataset_config,
+        scenario_techniques=_direct_sending(),
+    )
+
+    (attack,) = scenario._atomic_attacks
+    assert isinstance(attack.objective_scorer_selection.scorer, FloatScaleThresholdScorer)
+    assert attack.objective_scorer_selection.evaluation == INSECURE_CODE_EVALUATION
+
+
+async def test_dataset_requiring_an_evaluation_the_default_judges_lack_is_rejected_async() -> None:
+    dataset_config = DatasetAttackConfiguration(
+        sources=[DatasetSource(name="team_code_tasks", scorer_requirements=ScorerRequirements(evaluation="team.other"))]
+    )
+
+    with pytest.raises(
+        ObjectiveScorerRequirementError, match="'team.other' \\(required by dataset 'team_code_tasks'\\)"
+    ):
+        await _initialize_async(
+            groups={"team_code_tasks": _groups("airt_natsec_persona_code")}, dataset_config=dataset_config
+        )
 
 
 async def test_languages_add_a_translated_run_per_language_in_the_technique_group_async() -> None:

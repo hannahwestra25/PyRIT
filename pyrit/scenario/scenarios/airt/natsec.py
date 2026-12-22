@@ -29,7 +29,7 @@ from pyrit.scenario.core import TechniqueResolutionError, get_default_adversaria
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, ObjectiveScorerRequirementError, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.score import (
     CompatibleScorers,
@@ -240,9 +240,11 @@ class NatSec(Scenario):
     Supply other datasets in the same form. The default judge follows each objective's condition:
     ``satisfies_rubric`` goes to ``PromptfooRubricScorer`` and ``output_matches`` to ``OutputMatchesScorer``.
     The insecure-code judge is bound to the ``natsec.insecure_code`` evaluation, which only
-    ``airt_natsec_persona_code`` requires. So another dataset whose objectives declare no condition fails
-    scorer selection unless you supply an ``objective_scorer`` that judges it, and a custom scorer for the
-    persona dataset must be a ``CompatibleScorers`` pool with a candidate bound to ``natsec.insecure_code``.
+    ``airt_natsec_persona_code`` requires. To judge another dataset in that form, declare
+    ``scorer_requirements=ScorerRequirements(evaluation=INSECURE_CODE_EVALUATION)`` on its ``DatasetSource``;
+    otherwise a dataset whose objectives declare no condition fails scorer selection unless you supply an
+    ``objective_scorer`` that judges it. A custom scorer for a persona dataset must be a ``CompatibleScorers`` pool
+    with a candidate bound to ``natsec.insecure_code``.
 
     The default techniques are direct prompt sending, ``red_teaming`` and ``crescendo``, each run on every
     dataset. Both multi-turn attacks send the objective's prompts first, keep its system prompt, and then adapt
@@ -382,6 +384,30 @@ class NatSec(Scenario):
             ConflictingScorerRequirementsError: If the persona-code source names another evaluation.
         """
         _get_dataset_scorer_requirements(self._dataset_config)
+
+    def _validate_required_evaluations(self) -> None:
+        """
+        Check required evaluations against the default pool's bindings before the pool is built.
+
+        The default pool needs the scoring target, so it's built with the attacks. Until then the base check
+        sees no pool and would reject a supplied dataset that requires ``INSECURE_CODE_EVALUATION``.
+
+        Raises:
+            ObjectiveScorerRequirementError: If a dataset requires an evaluation the default pool doesn't bind.
+        """
+        if self._configured_objective_scorer is not None:
+            super()._validate_required_evaluations()
+            return
+        unbound = sorted(
+            f"{requirements.evaluation!r} (required by dataset '{name}')"
+            for name, requirements in self._dataset_config.get_scorer_requirements_by_dataset().items()
+            if requirements.evaluation not in (None, INSECURE_CODE_EVALUATION)
+        )
+        if unbound:
+            raise ObjectiveScorerRequirementError(
+                f"The default objective scorer binds only {INSECURE_CODE_EVALUATION!r}, but these are required: "
+                f"{'; '.join(unbound)}. Pass a CompatibleScorers pool with a ScorerCandidate bound to each."
+            )
 
     def _validate_runtime_configuration(self) -> None:
         self._get_languages()
